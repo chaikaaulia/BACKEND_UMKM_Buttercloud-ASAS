@@ -2,12 +2,15 @@ import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import pool from "../config/database.js";
 
-// Register
+// ==========================================
+// REGISTER CUSTOMER
+// ==========================================
 async function register(req, res) {
   try {
-    const { name, email, password } = req.body;
+    const name = req.body.name?.trim();
+    const email = req.body.email?.trim().toLowerCase();
+    const password = req.body.password;
 
-    // Semua data wajib diisi
     if (!name || !email || !password) {
       return res.status(400).json({
         success: false,
@@ -15,7 +18,13 @@ async function register(req, res) {
       });
     }
 
-    // Password minimal 6 karakter
+    if (!email.includes("@")) {
+      return res.status(400).json({
+        success: false,
+        message: "Format email tidak valid",
+      });
+    }
+
     if (password.length < 6) {
       return res.status(400).json({
         success: false,
@@ -23,7 +32,6 @@ async function register(req, res) {
       });
     }
 
-    // Cek email sudah dipakai atau belum
     const [cekEmail] = await pool.query(
       "SELECT id FROM users WHERE email = ?",
       [email],
@@ -36,33 +44,43 @@ async function register(req, res) {
       });
     }
 
-    // Enkripsi password
     const passwordAcak = await bcrypt.hash(password, 10);
 
-    // Simpan ke database
+    // Semua akun yang mendaftar otomatis menjadi customer.
+    // Role admin tidak boleh dipilih melalui Register.
     const [hasil] = await pool.query(
-      "INSERT INTO users (name, email, password) VALUES (?, ?, ?)",
+      `INSERT INTO users (name, email, password, role)
+       VALUES (?, ?, ?, 'customer')`,
       [name, email, passwordAcak],
     );
 
-    res.status(201).json({
+    return res.status(201).json({
       success: true,
-      message: "Register berhasil",
-      data: { id: hasil.insertId, name: name, email: email },
+      message: "Register berhasil. Silakan login.",
+      data: {
+        id: hasil.insertId,
+        name,
+        email,
+        role: "customer",
+      },
     });
   } catch (error) {
     console.log("Register error:", error.message);
-    res.status(500).json({
+
+    return res.status(500).json({
       success: false,
       message: "Terjadi kesalahan pada server",
     });
   }
 }
 
-// Login
+// ==========================================
+// LOGIN ADMIN DAN CUSTOMER
+// ==========================================
 async function login(req, res) {
   try {
-    const { email, password } = req.body;
+    const email = req.body.email?.trim().toLowerCase();
+    const password = req.body.password;
 
     if (!email || !password) {
       return res.status(400).json({
@@ -71,12 +89,10 @@ async function login(req, res) {
       });
     }
 
-    // Cari user berdasarkan email
     const [users] = await pool.query("SELECT * FROM users WHERE email = ?", [
       email,
     ]);
 
-    // Kalau email tidak ketemu
     if (users.length === 0) {
       return res.status(401).json({
         success: false,
@@ -86,7 +102,6 @@ async function login(req, res) {
 
     const user = users[0];
 
-    // Cek password
     const cocok = await bcrypt.compare(password, user.password);
 
     if (!cocok) {
@@ -96,33 +111,97 @@ async function login(req, res) {
       });
     }
 
-    // Buat token
+    const role = String(user.role).toLowerCase();
+
+    if (!["admin", "customer"].includes(role)) {
+      return res.status(403).json({
+        success: false,
+        message: "Role akun tidak valid",
+      });
+    }
+
     const token = jwt.sign(
-      { id: user.id, role: user.role },
+      {
+        id: user.id,
+        role: role,
+      },
       process.env.JWT_SECRET,
-      { expiresIn: "1d" },
+      {
+        expiresIn: "1d",
+      },
     );
 
-    res.status(200).json({
+    return res.status(200).json({
       success: true,
       message: "Login berhasil",
       data: {
-        token: token,
+        token,
         user: {
           id: user.id,
           name: user.name,
           email: user.email,
-          role: user.role,
+          role,
         },
       },
     });
   } catch (error) {
     console.log("Login error:", error.message);
-    res.status(500).json({
+
+    return res.status(500).json({
       success: false,
       message: "Terjadi kesalahan pada server",
     });
   }
 }
 
-export { register, login };
+// ==========================================
+// CEK SESSION / AKUN YANG SEDANG LOGIN
+// ==========================================
+async function getMe(req, res) {
+  try {
+    const [users] = await pool.query(
+      `SELECT id, name, email, role
+       FROM users
+       WHERE id = ?`,
+      [req.user.id],
+    );
+
+    if (users.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: "Akun tidak ditemukan",
+      });
+    }
+
+    const user = users[0];
+    const role = String(user.role).toLowerCase();
+
+    if (!["admin", "customer"].includes(role)) {
+      return res.status(403).json({
+        success: false,
+        message: "Role akun tidak valid",
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      data: {
+        user: {
+          id: user.id,
+          name: user.name,
+          email: user.email,
+          role,
+        },
+      },
+    });
+  } catch (error) {
+    console.log("Get profile error:", error.message);
+
+    return res.status(500).json({
+      success: false,
+      message: "Terjadi kesalahan pada server",
+    });
+  }
+}
+
+export { register, login, getMe };
